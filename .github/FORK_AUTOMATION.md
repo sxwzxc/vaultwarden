@@ -9,9 +9,10 @@
   upstream Rust toolchain, SQLite, MySQL, and vendored OpenSSL. It smoke-tests
   the extracted ZIP against MySQL before publishing the ZIP and
   `.sha256` file named `vaultwarden-<upstream-version>-<commit>-windows-x86_64.zip`
-  (plus the checksum suffix) to this fork's Releases. These are main-branch
-  snapshots, so they are marked as prereleases. The ZIP does not include the
-  web vault; see the release notes for setup. The MySQL client, SQLite,
+  (plus the checksum suffix) to this fork's Releases. Each new build is
+  published as a regular release and marked Latest, even when it is a
+  main-branch snapshot rather than an upstream tagged release. The ZIP
+  does not include the web vault; see the release notes for setup. The MySQL client, SQLite,
   OpenSSL, and MSVC runtime are statically linked, so no companion DLL is
   required. The ZIP includes the pinned MariaDB Connector/C source and
   license; rebuild or relink using the Windows workflow at the release commit.

@@ -162,7 +162,7 @@ jobs:
           name: fork-windows-release
           path: dist
 
-      - name: Publish GitHub prerelease
+      - name: Publish GitHub Release
         working-directory: dist
         shell: bash
         env:
@@ -179,7 +179,7 @@ jobs:
           if release="$(gh release view "$tag" --json isDraft,assets 2>/dev/null)"; then
             if jq -e '.isDraft' <<< "$release" >/dev/null; then
               gh release upload "$tag" "$zip" "$checksum" --clobber
-              gh release edit "$tag" --draft=false --latest=false
+              gh release edit "$tag" --draft=false --prerelease=false --latest
             else
               jq -e --arg zip "$zip" --arg checksum "$checksum" \
                 '[.assets[].name] | (index($zip) != null) and (index($checksum) != null)' \
@@ -194,7 +194,7 @@ jobs:
 
           gh release create "$tag" "$zip" "$checksum" \
             --target "$SOURCE_SHA" --title "Vaultwarden $VERSION - Windows x64" \
-            --prerelease --latest=false --notes "$(printf '%s\n' \
+            --latest --notes "$(printf '%s\n' \
               "Automated build from main at $SOURCE_SHA (SQLite and MySQL, Windows x86-64)." \
               "The MySQL client, SQLite, OpenSSL, and MSVC runtime are statically linked. No companion DLL is needed." \
               "MariaDB Connector/C source and license are included. [Vaultwarden source and build recipe](https://github.com/$GH_REPO/tree/$SOURCE_SHA) are available for rebuilding with a modified connector." \
