@@ -1,0 +1,81 @@
+name: Fork - Sync Upstream
+permissions: {}
+
+on:
+  schedule:
+    - cron: '0 3 * * *'
+      timezone: Asia/Shanghai
+  workflow_dispatch:
+
+concurrency:
+  group: fork-sync-upstream-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: ${{ github.repository == 'sxwzxc/vaultwarden' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    outputs:
+      source_sha: ${{ steps.merge.outputs.source_sha }}
+    steps:
+      - name: Checkout fork main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Merge new upstream commits
+        id: merge
+        shell: bash
+        run: |
+          git fetch --no-tags https://github.com/dani-garcia/vaultwarden.git \
+            refs/heads/main:refs/remotes/upstream/main
+          before="$(git rev-parse HEAD)"
+          if git merge-base --is-ancestor upstream/main "$before"; then
+            echo "No new upstream commits."
+            exit 0
+          fi
+
+          if ! git -c user.name='github-actions[bot]' \
+                   -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+                   merge --ff --no-edit upstream/main; then
+            echo "::error::Unable to merge upstream/main. Resolve the conflict on fork main and run the Windows release manually."
+            exit 1
+          fi
+
+          after="$(git rev-parse HEAD)"
+          echo "source_sha=$after" >> "$GITHUB_OUTPUT"
+          if ! git diff --quiet "$before" "$after" -- .github/workflows/; then
+            echo 'workflows_changed=true' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Push synchronized main
+        if: ${{ steps.merge.outputs.source_sha != '' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOWS_CHANGED: ${{ steps.merge.outputs.workflows_changed }}
+          UPSTREAM_SYNC_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN }}
+        run: |
+          if [[ "$WORKFLOWS_CHANGED" == true ]]; then
+            if [[ -z "$UPSTREAM_SYNC_TOKEN" ]]; then
+              echo "::error::Upstream changed workflow files. Set UPSTREAM_SYNC_TOKEN with Contents and Workflows read/write access to this fork."
+              exit 1
+            fi
+            export GH_TOKEN="$UPSTREAM_SYNC_TOKEN"
+          fi
+          gh auth setup-git --hostname github.com
+          git push origin HEAD:refs/heads/main
+
+  release:
+    needs: sync
+    if: ${{ needs.sync.outputs.source_sha != '' }}
+    permissions:
+      contents: write
+    uses: $/.github/workflows/fork-windows-release.yml
+    with:
+      source_sha: ${{ needs.sync.outputs.source_sha }}

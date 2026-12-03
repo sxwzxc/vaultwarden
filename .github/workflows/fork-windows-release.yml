@@ -1,0 +1,136 @@
+name: Fork - Windows x64 Release
+permissions: {}
+
+on:
+  workflow_call:
+    inputs:
+      source_sha:
+        required: true
+        type: string
+  workflow_dispatch:
+
+jobs:
+  build:
+    if: ${{ github.repository == 'sxwzxc/vaultwarden' && github.ref == 'refs/heads/main' }}
+    runs-on: windows-2025
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      source_sha: ${{ steps.version.outputs.source_sha }}
+    steps:
+      - name: Checkout exact source commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Determine version from upstream tags
+        id: version
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          # Keep upstream tags separate from this fork's release tags.
+          git fetch --quiet --no-tags https://github.com/dani-garcia/vaultwarden.git '+refs/tags/*:refs/tags/upstream/*'
+          $source = git rev-parse HEAD
+          if ($source -cne $env:SOURCE_SHA) { throw "Unexpected checkout: $source" }
+          $tags = git for-each-ref --merged HEAD --sort=-version:refname --format='%(refname:strip=3)' refs/tags/upstream/
+          $base = $tags | Where-Object { $_ -cmatch '^[0-9]+\.[0-9]+\.[0-9]+$' } | Select-Object -First 1
+          if (!$base) { throw "No reachable upstream version tag for $source" }
+          $version = "$base-$($source.Substring(0, 12))"
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "source_sha=$source" >> $env:GITHUB_OUTPUT
+
+      - name: Build and smoke-test Windows x64 executable
+        shell: pwsh
+        env:
+          TARGET: x86_64-pc-windows-msvc
+          VW_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          perl -v
+          rustup target add $env:TARGET
+          cargo build --locked --release --target $env:TARGET --features sqlite,vendored_openssl
+
+          $exe = "target/$env:TARGET/release/vaultwarden.exe"
+          $reported = & $exe --version
+          if ($reported[0] -cne "Vaultwarden $env:VW_VERSION") {
+            throw "Unexpected executable version: $reported"
+          }
+
+      - name: Package binary and checksum
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          New-Item -ItemType Directory -Path dist | Out-Null
+          $zip = "vaultwarden-$env:VERSION-windows-x86_64.zip"
+          Compress-Archive -LiteralPath @('target/x86_64-pc-windows-msvc/release/vaultwarden.exe', 'LICENSE.txt') `
+            -DestinationPath "dist/$zip"
+          $sha = (Get-FileHash -LiteralPath "dist/$zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$sha  $zip`n" | Set-Content -LiteralPath "dist/$zip.sha256" -Encoding ascii -NoNewline
+
+      - name: Upload release files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fork-windows-release
+          path: dist/
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    concurrency:
+      group: fork-windows-release-${{ needs.build.outputs.source_sha }}
+      cancel-in-progress: false
+    steps:
+      - name: Download release files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: fork-windows-release
+          path: dist
+
+      - name: Publish GitHub prerelease
+        working-directory: dist
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+          SOURCE_SHA: ${{ needs.build.outputs.source_sha }}
+        run: |
+          tag="windows-$VERSION"
+          zip="vaultwarden-$VERSION-windows-x86_64.zip"
+          checksum="$zip.sha256"
+          sha256sum --check "$checksum"
+
+          if release="$(gh release view "$tag" --json isDraft,assets 2>/dev/null)"; then
+            if jq -e '.isDraft' <<< "$release" >/dev/null; then
+              gh release upload "$tag" "$zip" "$checksum" --clobber
+              gh release edit "$tag" --draft=false --latest=false
+            else
+              jq -e --arg zip "$zip" --arg checksum "$checksum" \
+                '[.assets[].name] | (index($zip) != null) and (index($checksum) != null)' \
+                <<< "$release" >/dev/null || {
+                  echo "::error::Existing release $tag is missing one or more expected assets."
+                  exit 1
+                }
+              echo "Release $tag has already been published."
+            fi
+            exit 0
+          fi
+
+          gh release create "$tag" "$zip" "$checksum" \
+            --target "$SOURCE_SHA" --title "Vaultwarden $VERSION - Windows x64" \
+            --prerelease --latest=false --notes "$(printf '%s\n' \
+              "Automated build from main at $SOURCE_SHA (SQLite, Windows x86-64)." \
+              "" \
+              "This package contains the server executable, not the web vault. [Install the web vault](https://github.com/dani-garcia/vaultwarden/wiki/Building-binary#install-the-web-vault) or set \`WEB_VAULT_ENABLED=false\` to run without it.")"
