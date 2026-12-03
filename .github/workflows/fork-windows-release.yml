@@ -45,7 +45,7 @@ jobs:
           "version=$version" >> $env:GITHUB_OUTPUT
           "source_sha=$source" >> $env:GITHUB_OUTPUT
 
-      - name: Build MariaDB Connector/C for MySQL
+      - name: Build static MariaDB Connector/C for MySQL
         shell: pwsh
         env:
           CONNECTOR_REVISION: be67a4fc1e0493913732df90e562f122bff9dfe3 # v3.4.11
@@ -70,18 +70,20 @@ jobs:
           if (!$vs) { throw 'No Visual Studio installation with the x64 C compiler was found' }
           & "$vs/Common7/Tools/Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
           cmake -S $source -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_POLICY_DEFAULT_CMP0091=NEW -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded `
             -DWITH_SSL=SCHANNEL -DWITH_CURL=OFF -DWITH_UNIT_TESTS=OFF `
             -DCLIENT_PLUGIN_CACHING_SHA2_PASSWORD=STATIC -DCLIENT_PLUGIN_SHA256_PASSWORD=STATIC
-          cmake --build $build --target libmariadb --parallel
+          cmake --build $build --target mariadbclient --parallel
 
           $lib = Join-Path $build 'libmariadb'
-          Get-Item -LiteralPath "$lib/libmariadb.lib", "$lib/libmariadb.dll" | Out-Null
+          Get-Item -LiteralPath "$lib/mariadbclient.lib" | Out-Null
           "MYSQLCLIENT_LIB_DIR=$lib" >> $env:GITHUB_ENV
-          "MYSQLCLIENT_LIBNAME=libmariadb" >> $env:GITHUB_ENV
+          "WINDOWS_DUMPBIN=$((Get-Command dumpbin.exe -CommandType Application).Source)" >> $env:GITHUB_ENV
+          "MYSQLCLIENT_LIBNAME=mariadbclient" >> $env:GITHUB_ENV
           "MYSQLCLIENT_VERSION=3.4.11" >> $env:GITHUB_ENV
 
           New-Item -ItemType Directory -Path package | Out-Null
-          Copy-Item -LiteralPath "$lib/libmariadb.dll", $archive, 'LICENSE.txt' -Destination package
+          Copy-Item -LiteralPath $archive, 'LICENSE.txt' -Destination package
           Copy-Item -LiteralPath "$source/COPYING.LIB" -Destination 'package/MariaDB-COPYING.LIB'
 
       - name: Build Windows x64 executable with MySQL and SQLite
@@ -91,12 +93,16 @@ jobs:
           VW_VERSION: ${{ steps.version.outputs.version }}
           MYSQLCLIENT_NO_PKG_CONFIG: '1'
           LIBMARIADB_NO_PKG_CONFIG: '1'
+          MYSQLCLIENT_STATIC: '1'
           VCPKGRS_DISABLE: '1'
+          RUSTFLAGS: '-C target-feature=+crt-static'
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           perl -v
           rustup target add $env:TARGET
-          cargo build --locked --release --target $env:TARGET --features sqlite,mysql,vendored_openssl
+          # The static connector's Schannel dependencies are Windows system libraries.
+          cargo rustc --locked --release --target $env:TARGET --features sqlite,mysql,vendored_openssl -- `
+            -l ws2_32 -l advapi32 -l kernel32 -l shlwapi -l secur32 -l crypt32 -l bcrypt
 
           Copy-Item -LiteralPath "target/$env:TARGET/release/vaultwarden.exe" -Destination package
           $reported = & ./package/vaultwarden.exe --version
@@ -115,14 +121,22 @@ jobs:
           $sha = (Get-FileHash -LiteralPath "dist/$zip" -Algorithm SHA256).Hash.ToLowerInvariant()
           "$sha  $zip`n" | Set-Content -LiteralPath "dist/$zip.sha256" -Encoding ascii -NoNewline
 
-      - name: Test packaged executable against MySQL
+      - name: Check DLL imports and test packaged executable against MySQL
         shell: pwsh
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           $unpacked = Join-Path $env:RUNNER_TEMP 'vaultwarden-unpacked'
           Expand-Archive -LiteralPath "dist/vaultwarden-$env:VERSION-windows-x86_64.zip" -DestinationPath $unpacked
-          ./.github/scripts/test-windows-mysql.ps1 -Executable "$unpacked/vaultwarden.exe"
+          $exe = Join-Path $unpacked 'vaultwarden.exe'
+          $dependencies = & $env:WINDOWS_DUMPBIN /DEPENDENTS $exe
+          $dependencies | Write-Output
+          $unexpected = $dependencies -match '^\s*(libmariadb|libmysql|sqlite3|lib(crypto|ssl)[^.\s]*|vcruntime[^.\s]*|msvcp[^.\s]*|ucrtbase|api-ms-win-crt-[^.\s]+)\.dll\s*$'
+          if ($unexpected -or (Get-ChildItem -LiteralPath $unpacked -Filter '*.dll' -Recurse)) {
+            throw "Unexpected runtime DLL dependency: $unexpected"
+          }
+          ./.github/scripts/test-windows-mysql.ps1 -Executable $exe
 
       - name: Upload release files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -182,6 +196,7 @@ jobs:
             --target "$SOURCE_SHA" --title "Vaultwarden $VERSION - Windows x64" \
             --prerelease --latest=false --notes "$(printf '%s\n' \
               "Automated build from main at $SOURCE_SHA (SQLite and MySQL, Windows x86-64)." \
-              "Extract the whole ZIP. Keep the included libmariadb.dll next to vaultwarden.exe." \
+              "The MySQL client, SQLite, OpenSSL, and MSVC runtime are statically linked. No companion DLL is needed." \
+              "MariaDB Connector/C source and license are included. [Vaultwarden source and build recipe](https://github.com/$GH_REPO/tree/$SOURCE_SHA) are available for rebuilding with a modified connector." \
               "" \
               "This package contains the server executable, not the web vault. [Install the web vault](https://github.com/dani-garcia/vaultwarden/wiki/Building-binary#install-the-web-vault) or set \`WEB_VAULT_ENABLED=false\` to run without it.")"

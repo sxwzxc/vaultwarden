@@ -11,8 +11,10 @@
   `.sha256` file named `vaultwarden-<upstream-version>-<commit>-windows-x86_64.zip`
   (plus the checksum suffix) to this fork's Releases. These are main-branch
   snapshots, so they are marked as prereleases. The ZIP does not include the
-  web vault; see the release notes for setup. On Windows, extract the whole
-  ZIP and keep its `libmariadb.dll` beside `vaultwarden.exe`.
+  web vault; see the release notes for setup. The MySQL client, SQLite,
+  OpenSSL, and MSVC runtime are statically linked, so no companion DLL is
+  required. The ZIP includes the pinned MariaDB Connector/C source and
+  license; rebuild or relink using the Windows workflow at the release commit.
 
 After pushing these workflows to `main`, make sure Actions and the sync
 workflow are enabled on the fork. GitHub may delay scheduled runs and
