@@ -45,19 +45,56 @@ jobs:
           "version=$version" >> $env:GITHUB_OUTPUT
           "source_sha=$source" >> $env:GITHUB_OUTPUT
 
-      - name: Build and smoke-test Windows x64 executable
+      - name: Build MariaDB Connector/C for MySQL
+        shell: pwsh
+        env:
+          CONNECTOR_REVISION: be67a4fc1e0493913732df90e562f122bff9dfe3 # v3.4.11
+          CONNECTOR_SHA256: b37f7d99d3753ec12f54b19c86a004e500471560795d3546fc9f7718641a604c
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = Join-Path $env:RUNNER_TEMP 'mariadb-connector'
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $archive = Join-Path $root 'mariadb-connector-c-3.4.11.tar.gz'
+          Invoke-WebRequest "https://codeload.github.com/mariadb-corporation/mariadb-connector-c/tar.gz/$env:CONNECTOR_REVISION" `
+            -OutFile $archive
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $env:CONNECTOR_SHA256) {
+            throw 'MariaDB Connector/C source checksum mismatch'
+          }
+
+          tar -xf $archive -C $root
+          $source = Join-Path $root "mariadb-connector-c-$env:CONNECTOR_REVISION"
+          $build = Join-Path $root 'build'
+          cmake -S $source -B $build -G 'Visual Studio 17 2022' -A x64 `
+            -DWITH_SSL=SCHANNEL -DWITH_CURL=OFF -DWITH_UNIT_TESTS=OFF `
+            -DCLIENT_PLUGIN_CACHING_SHA2_PASSWORD=STATIC -DCLIENT_PLUGIN_SHA256_PASSWORD=STATIC
+          cmake --build $build --config Release --target libmariadb --parallel
+
+          $lib = Join-Path $build 'libmariadb/Release'
+          Get-Item -LiteralPath "$lib/libmariadb.lib", "$lib/libmariadb.dll" | Out-Null
+          "MYSQLCLIENT_LIB_DIR=$lib" >> $env:GITHUB_ENV
+          "MYSQLCLIENT_LIBNAME=libmariadb" >> $env:GITHUB_ENV
+          "MYSQLCLIENT_VERSION=3.4.11" >> $env:GITHUB_ENV
+
+          New-Item -ItemType Directory -Path package | Out-Null
+          Copy-Item -LiteralPath "$lib/libmariadb.dll", $archive, 'LICENSE.txt' -Destination package
+          Copy-Item -LiteralPath "$source/COPYING.LIB" -Destination 'package/MariaDB-COPYING.LIB'
+
+      - name: Build Windows x64 executable with MySQL and SQLite
         shell: pwsh
         env:
           TARGET: x86_64-pc-windows-msvc
           VW_VERSION: ${{ steps.version.outputs.version }}
+          MYSQLCLIENT_NO_PKG_CONFIG: '1'
+          LIBMARIADB_NO_PKG_CONFIG: '1'
+          VCPKGRS_DISABLE: '1'
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           perl -v
           rustup target add $env:TARGET
-          cargo build --locked --release --target $env:TARGET --features sqlite,vendored_openssl
+          cargo build --locked --release --target $env:TARGET --features sqlite,mysql,vendored_openssl
 
-          $exe = "target/$env:TARGET/release/vaultwarden.exe"
-          $reported = & $exe --version
+          Copy-Item -LiteralPath "target/$env:TARGET/release/vaultwarden.exe" -Destination package
+          $reported = & ./package/vaultwarden.exe --version
           if ($reported[0] -cne "Vaultwarden $env:VW_VERSION") {
             throw "Unexpected executable version: $reported"
           }
@@ -69,10 +106,18 @@ jobs:
         run: |
           New-Item -ItemType Directory -Path dist | Out-Null
           $zip = "vaultwarden-$env:VERSION-windows-x86_64.zip"
-          Compress-Archive -LiteralPath @('target/x86_64-pc-windows-msvc/release/vaultwarden.exe', 'LICENSE.txt') `
-            -DestinationPath "dist/$zip"
+          Compress-Archive -Path 'package/*' -DestinationPath "dist/$zip"
           $sha = (Get-FileHash -LiteralPath "dist/$zip" -Algorithm SHA256).Hash.ToLowerInvariant()
           "$sha  $zip`n" | Set-Content -LiteralPath "dist/$zip.sha256" -Encoding ascii -NoNewline
+
+      - name: Test packaged executable against MySQL
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $unpacked = Join-Path $env:RUNNER_TEMP 'vaultwarden-unpacked'
+          Expand-Archive -LiteralPath "dist/vaultwarden-$env:VERSION-windows-x86_64.zip" -DestinationPath $unpacked
+          ./.github/scripts/test-windows-mysql.ps1 -Executable "$unpacked/vaultwarden.exe"
 
       - name: Upload release files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -131,6 +176,7 @@ jobs:
           gh release create "$tag" "$zip" "$checksum" \
             --target "$SOURCE_SHA" --title "Vaultwarden $VERSION - Windows x64" \
             --prerelease --latest=false --notes "$(printf '%s\n' \
-              "Automated build from main at $SOURCE_SHA (SQLite, Windows x86-64)." \
+              "Automated build from main at $SOURCE_SHA (SQLite and MySQL, Windows x86-64)." \
+              "Extract the whole ZIP. Keep the included libmariadb.dll next to vaultwarden.exe." \
               "" \
               "This package contains the server executable, not the web vault. [Install the web vault](https://github.com/dani-garcia/vaultwarden/wiki/Building-binary#install-the-web-vault) or set \`WEB_VAULT_ENABLED=false\` to run without it.")"

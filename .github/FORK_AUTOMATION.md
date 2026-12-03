@@ -6,11 +6,13 @@
   new upstream commits. It keeps fork commits, never force-pushes, and stops
   on merge conflicts or a rejected push.
 - **Fork - Windows x64 Release** builds the exact synchronized commit with the
-  upstream Rust toolchain, SQLite, and vendored OpenSSL. It publishes a ZIP and
+  upstream Rust toolchain, SQLite, MySQL, and vendored OpenSSL. It smoke-tests
+  the extracted ZIP against MySQL before publishing the ZIP and
   `.sha256` file named `vaultwarden-<upstream-version>-<commit>-windows-x86_64.zip`
   (plus the checksum suffix) to this fork's Releases. These are main-branch
   snapshots, so they are marked as prereleases. The ZIP does not include the
-  web vault; see the release notes for setup.
+  web vault; see the release notes for setup. On Windows, extract the whole
+  ZIP and keep its `libmariadb.dll` beside `vaultwarden.exe`.
 
 After pushing these workflows to `main`, make sure Actions and the sync
 workflow are enabled on the fork. GitHub may delay scheduled runs and
