@@ -98,10 +98,9 @@ jobs:
           RUSTFLAGS: '-C target-feature=+crt-static'
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          perl -v
           rustup target add $env:TARGET
           # The static connector's Schannel dependencies are Windows system libraries.
-          cargo rustc --locked --release --target $env:TARGET --features sqlite,mysql,vendored_openssl -- `
+          cargo rustc --locked --release --target $env:TARGET --features sqlite,mysql -- `
             -l ws2_32 -l advapi32 -l kernel32 -l shlwapi -l secur32 -l crypt32 -l bcrypt
 
           Copy-Item -LiteralPath "target/$env:TARGET/release/vaultwarden.exe" -Destination package
@@ -196,7 +195,7 @@ jobs:
             --target "$SOURCE_SHA" --title "Vaultwarden $VERSION - Windows x64" \
             --latest --notes "$(printf '%s\n' \
               "Automated build from main at $SOURCE_SHA (SQLite and MySQL, Windows x86-64)." \
-              "The MySQL client, SQLite, OpenSSL, and MSVC runtime are statically linked. No companion DLL is needed." \
+              "The MySQL client, SQLite, and MSVC runtime are statically linked. No companion DLL is needed." \
               "MariaDB Connector/C source and license are included. [Vaultwarden source and build recipe](https://github.com/$GH_REPO/tree/$SOURCE_SHA) are available for rebuilding with a modified connector." \
               "" \
               "This package contains the server executable, not the web vault. [Install the web vault](https://github.com/dani-garcia/vaultwarden/wiki/Building-binary#install-the-web-vault) or set \`WEB_VAULT_ENABLED=false\` to run without it.")"
